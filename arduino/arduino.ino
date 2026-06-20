@@ -28,7 +28,6 @@ public:
       auto cfg = _panel_instance.config();
       cfg.pin_cs           = 15;
       cfg.pin_rst          = -1;
-      // Dimensions kept original here; rotation handles the flip
       cfg.panel_width      = 240; 
       cfg.panel_height     = 320;
       cfg.offset_x         = 0;
@@ -71,49 +70,77 @@ public:
 LGFX tft;
 ControllerPtr myController = nullptr;
 
-// --- NEW ORIENTATION & PIECE SETTINGS ---
-// Swapped dimensions for Portrait orientation
-const int SCREEN_WIDTH = 240;
-const int SCREEN_HEIGHT = 320;
-
+// --- GRID SETTINGS ---
 const int BLOCK_SIZE = 20; 
-int speed = 4; // Movement speed per frame
+const int GRID_W = 240 / BLOCK_SIZE; // 12 columns
+const int GRID_H = 320 / BLOCK_SIZE; // 16 rows
 
-// Top-left anchor point for the Tetris piece
-int pieceX = SCREEN_WIDTH / 2 - BLOCK_SIZE;
-int pieceY = SCREEN_HEIGHT / 2 - (BLOCK_SIZE * 3) / 2;
-int oldX = pieceX;
-int oldY = pieceY;
+// --- PIECE STATE ---
+// We start at X=5 (center), Y=1 (just off the top)
+int gridX = 5;
+int gridY = 1;
+int rotState = 0; // 0, 1, 2, or 3 (Current rotation angle)
 
-// Let's start with classic Tetris Orange for the L-piece!
-uint32_t pieceColor = TFT_ORANGE;
-uint32_t oldColor = TFT_ORANGE;
+int oldX = gridX;
+int oldY = gridY;
+int oldRot = rotState;
 
-// --- Helper Function to draw individual blocks ---
-void drawBlock(int x, int y, uint32_t color) {
+// Define the 4 blocks of the L-piece relative to its center (0,0)
+// This matrix handles the perfect rotation pivoting around the middle block
+const int L_SHAPE[4][4][2] = {
+    // 0 Degrees (Standard L)
+    {{0, -1}, {0, 0}, {0, 1}, {1, 1}},
+    // 90 Degrees Clockwise
+    {{1, 0}, {0, 0}, {-1, 0}, {-1, 1}},
+    // 180 Degrees Clockwise
+    {{0, 1}, {0, 0}, {0, -1}, {-1, -1}},
+    // 270 Degrees Clockwise
+    {{-1, 0}, {0, 0}, {1, 0}, {1, -1}}
+};
+
+// --- TIMERS ---
+unsigned long lastDropTime = 0;
+unsigned long lastInputTime = 0;
+const int DROP_INTERVAL = 2000; // Drops 1 block every 2000ms (1/2 block per second equivalent)
+const int INPUT_COOLDOWN = 150; // Prevents buttons from moving the piece too fast
+
+// --- HELPER FUNCTIONS ---
+
+// Check if a move or rotation hits the walls or floor
+bool isValidPosition(int testX, int testY, int testRot) {
+    for (int i = 0; i < 4; i++) {
+        int blockX = testX + L_SHAPE[testRot][i][0];
+        int blockY = testY + L_SHAPE[testRot][i][1];
+
+        // Check left, right, and bottom boundaries
+        if (blockX < 0 || blockX >= GRID_W || blockY >= GRID_H) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Draw a single block
+void drawBlock(int gx, int gy, uint32_t color) {
+    int px = gx * BLOCK_SIZE;
+    int py = gy * BLOCK_SIZE;
+    
     if (color == TFT_BLACK) {
-        // Erase mode: draw pure black
-        tft.fillRect(x, y, BLOCK_SIZE, BLOCK_SIZE, TFT_BLACK);
+        tft.fillRect(px, py, BLOCK_SIZE, BLOCK_SIZE, TFT_BLACK);
     } else {
-        // Draw colored block with a grey border to look like Tetris
-        tft.fillRect(x, y, BLOCK_SIZE, BLOCK_SIZE, color);
-        tft.drawRect(x, y, BLOCK_SIZE, BLOCK_SIZE, TFT_LIGHTGREY); 
+        tft.fillRect(px, py, BLOCK_SIZE, BLOCK_SIZE, color);
+        tft.drawRect(px, py, BLOCK_SIZE, BLOCK_SIZE, TFT_LIGHTGREY); 
     }
 }
 
-// --- Helper Function to draw the whole "L" Piece ---
-// Shape layout (Anchor at x, y):
-// [ ]
-// [ ]
-// [ ][ ]
-void drawLPiece(int x, int y, uint32_t color) {
-    drawBlock(x, y, color);                               // Top block
-    drawBlock(x, y + BLOCK_SIZE, color);                  // Middle block
-    drawBlock(x, y + (2 * BLOCK_SIZE), color);            // Bottom left block
-    drawBlock(x + BLOCK_SIZE, y + (2 * BLOCK_SIZE), color); // Bottom right block
+// Draw the full piece based on current rotation
+void drawPiece(int gx, int gy, int rot, uint32_t color) {
+    for (int i = 0; i < 4; i++) {
+        drawBlock(gx + L_SHAPE[rot][i][0], gy + L_SHAPE[rot][i][1], color);
+    }
 }
 
-// --- Bluepad32 Callbacks ---
+// --- BLUEPAD32 CALLBACKS ---
 void onConnectedController(ControllerPtr ctl) {
     if (myController == nullptr) {
         Serial.println("Controller Connected!");
@@ -132,63 +159,80 @@ void setup() {
     Serial.begin(115200);
     
     tft.init();
-    // Changed rotation to 0 for Portrait mode
-    tft.setRotation(0); 
+    // Rotation set to 2 to flip it 180 degrees
+    tft.setRotation(2); 
     tft.fillScreen(TFT_BLACK);
 
     Serial.printf("Initializing Bluetooth...\n");
     BP32.setup(&onConnectedController, &onDisconnectedController);
 
-    // Draw the initial piece
-    drawLPiece(pieceX, pieceY, pieceColor);
+    drawPiece(gridX, gridY, rotState, TFT_ORANGE);
 }
 
 void loop() {
     BP32.update();
+    unsigned long currentMillis = millis();
 
+    // 1. Gravity (Falling Logic)
+    if (currentMillis - lastDropTime > DROP_INTERVAL) {
+        if (isValidPosition(gridX, gridY + 1, rotState)) {
+            gridY++; // Move down 1 grid space
+        }
+        lastDropTime = currentMillis;
+    }
+
+    // 2. Controller Input
     if (myController && myController->isConnected()) {
-        
-        // 1. Handle Movement
-        if (myController->dpad() & DPAD_UP)    pieceY -= speed;
-        if (myController->dpad() & DPAD_DOWN)  pieceY += speed;
-        if (myController->dpad() & DPAD_LEFT)  pieceX -= speed;
-        if (myController->dpad() & DPAD_RIGHT) pieceX += speed;
+        // Cooldown prevents hyper-fast sliding or spinning
+        if (currentMillis - lastInputTime > INPUT_COOLDOWN) {
+            bool inputProcessed = false;
 
-        if (myController->axisY() < -100) pieceY -= speed;
-        if (myController->axisY() > 100)  pieceY += speed;
-        if (myController->axisX() < -100) pieceX -= speed;
-        if (myController->axisX() > 100)  pieceX += speed;
+            // Move Left
+            if ((myController->dpad() & DPAD_LEFT) || myController->axisX() < -100) {
+                if (isValidPosition(gridX - 1, gridY, rotState)) {
+                    gridX--;
+                    inputProcessed = true;
+                }
+            }
+            // Move Right
+            else if ((myController->dpad() & DPAD_RIGHT) || myController->axisX() > 100) {
+                if (isValidPosition(gridX + 1, gridY, rotState)) {
+                    gridX++;
+                    inputProcessed = true;
+                }
+            }
+            // Rotate Right (Clockwise - 'B' Button or R1)
+            else if (myController->b() || myController->r1()) {
+                int nextRot = (rotState + 1) % 4; // Cycle 0, 1, 2, 3
+                if (isValidPosition(gridX, gridY, nextRot)) {
+                    rotState = nextRot;
+                    inputProcessed = true;
+                }
+            }
+            // Rotate Left (Counter-Clockwise - 'A' Button or L1)
+            else if (myController->a() || myController->l1()) {
+                int nextRot = (rotState + 3) % 4; // Adding 3 is the same as -1 modulo 4
+                if (isValidPosition(gridX, gridY, nextRot)) {
+                    rotState = nextRot;
+                    inputProcessed = true;
+                }
+            }
 
-        // 2. Keep the piece within the screen boundaries
-        // The 'L' piece is 2 blocks wide and 3 blocks high
-        int max_X = SCREEN_WIDTH - (BLOCK_SIZE * 2);
-        int max_Y = SCREEN_HEIGHT - (BLOCK_SIZE * 3);
-        
-        pieceX = constrain(pieceX, 0, max_X);
-        pieceY = constrain(pieceY, 0, max_Y);
-
-        // 3. Handle Color Changes
-        if (myController->a()) pieceColor = TFT_RED;
-        if (myController->b()) pieceColor = TFT_GREEN;
-        if (myController->x()) pieceColor = TFT_BLUE;
-        if (myController->y()) pieceColor = TFT_YELLOW;
-        if (myController->l1() || myController->r1()) pieceColor = TFT_ORANGE;
-
-        // 4. Redraw only if moved or color changed
-        if (pieceX != oldX || pieceY != oldY || pieceColor != oldColor) {
-            
-            // Erase the old piece by painting it black
-            drawLPiece(oldX, oldY, TFT_BLACK);
-            
-            // Draw the new piece
-            drawLPiece(pieceX, pieceY, pieceColor);
-            
-            // Update previous states
-            oldX = pieceX;
-            oldY = pieceY;
-            oldColor = pieceColor;
+            if (inputProcessed) {
+                lastInputTime = currentMillis;
+            }
         }
     }
 
-    delay(15); 
+    // 3. Redraw Logic
+    if (gridX != oldX || gridY != oldY || rotState != oldRot) {
+        drawPiece(oldX, oldY, oldRot, TFT_BLACK);     // Erase old
+        drawPiece(gridX, gridY, rotState, TFT_ORANGE); // Draw new
+        
+        oldX = gridX;
+        oldY = gridY;
+        oldRot = rotState;
+    }
+
+    delay(10); 
 }
