@@ -41,7 +41,6 @@ public:
       cfg.offset_y         = 0;
       cfg.offset_rotation  = 0;
       
-      // Standard ST7789 defaults
       cfg.invert = false;      
       cfg.rgb_order = false;    
       
@@ -108,7 +107,6 @@ const int SHAPES[7][4][4][2] = {
     { {{-1,-1}, {0,-1}, {0,0}, {1,0}}, {{1,-1}, {0,0}, {1,0}, {0,1}}, {{-1,-1}, {0,-1}, {0,0}, {1,0}}, {{1,-1}, {0,0}, {1,0}, {0,1}} }
 };
 
-// Fixed 24-bit hex colors
 const uint32_t SHAPE_COLORS[7] = {
     0x00FFFFU, // Cyan (I)
     0x0000FFU, // Blue (J)
@@ -180,6 +178,15 @@ void drawPiece(int gx, int gy, int rot, int pieceType, uint32_t color) {
     }
 }
 
+// Redraws the entire background matrix
+void drawBoard() {
+    for (int x = 0; x < GRID_W; x++) {
+        for (int y = 0; y < GRID_H; y++) {
+            drawBlock(x, y, board[x][y]);
+        }
+    }
+}
+
 bool isValidPosition(int testX, int testY, int testRot, int pieceType) {
     for (int i = 0; i < 4; i++) {
         int blockX = testX + SHAPES[pieceType][testRot][i][0];
@@ -199,6 +206,68 @@ void lockPiece() {
         if (blockX >= 0 && blockX < GRID_W && blockY >= 0 && blockY < GRID_H) {
             board[blockX][blockY] = SHAPE_COLORS[currentPiece];
         }
+    }
+}
+
+// Check, flash, and clear full lines
+void checkLines() {
+    int linesToClear[4]; 
+    int numLines = 0;
+
+    // Pass 1: Find all fully completed rows
+    for (int y = 0; y < GRID_H; y++) {
+        bool isFull = true;
+        for (int x = 0; x < GRID_W; x++) {
+            if (board[x][y] == C_BLACK) {
+                isFull = false;
+                break;
+            }
+        }
+        if (isFull) {
+            linesToClear[numLines] = y;
+            numLines++;
+        }
+    }
+
+    // Pass 2: If we have lines to clear, flash them, delete them, and shift down
+    if (numLines > 0) {
+        
+        // Flash the completed lines White
+        for (int i = 0; i < numLines; i++) {
+            for (int x = 0; x < GRID_W; x++) {
+                drawBlock(x, linesToClear[i], C_WHITE);
+            }
+        }
+        delay(120); // Dramatic pause!
+
+        // Process from bottom to top shifting rows down
+        for (int y = GRID_H - 1; y >= 0; y--) {
+            bool isFull = true;
+            for (int x = 0; x < GRID_W; x++) {
+                if (board[x][y] == C_BLACK) {
+                    isFull = false;
+                    break;
+                }
+            }
+
+            if (isFull) {
+                // Shift everything above this line down by 1
+                for (int yy = y; yy > 0; yy--) {
+                    for (int xx = 0; xx < GRID_W; xx++) {
+                        board[xx][yy] = board[xx][yy - 1];
+                    }
+                }
+                // Clear the very top row to black
+                for (int xx = 0; xx < GRID_W; xx++) {
+                    board[xx][0] = C_BLACK;
+                }
+                // Important: re-check this same Y level because a new row just fell into it
+                y++; 
+            }
+        }
+        
+        // Redraw the cleaned up board
+        drawBoard();
     }
 }
 
@@ -310,11 +379,13 @@ void loop() {
         } 
         else if (currentState == PLAYING) {
             
+            // Gravity Logic
             if (currentMillis - lastDropTime > DROP_INTERVAL) {
                 if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
                     gridY++; 
                 } else {
                     lockPiece();   
+                    checkLines(); // Check for completed lines before spawning
                     spawnPiece();  
                 }
                 lastDropTime = currentMillis;
@@ -328,6 +399,7 @@ void loop() {
             else if (pressRight || (currRight && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
                 if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) { gridX++; inputProcessed = true; }
             }
+            // Hard Drop
             else if (pressUp || pressY) {
                 drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK); 
                 while (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
@@ -335,6 +407,7 @@ void loop() {
                 }
                 drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
                 lockPiece();
+                checkLines(); // Check for completed lines before spawning
                 spawnPiece();
                 inputProcessed = true;
                 lastDropTime = currentMillis; 
