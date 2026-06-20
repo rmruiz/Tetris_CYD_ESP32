@@ -33,7 +33,7 @@ public:
       cfg.offset_x         = 0;
       cfg.offset_y         = 0;
       cfg.offset_rotation  = 0;
-      cfg.invert = false;
+      cfg.invert = true;
       cfg.rgb_order = false;
       _panel_instance.config(cfg);
     }
@@ -115,8 +115,8 @@ int oldPiece = currentPiece;
 // --- TEMPORIZADORES ---
 unsigned long lastDropTime = 0;
 unsigned long lastInputTime = 0;
-const int DROP_INTERVAL = 1000; 
-const int INPUT_COOLDOWN = 150; 
+const int DROP_INTERVAL = 500; 
+const int INPUT_COOLDOWN = 250; 
 
 // --- FUNCIONES AUXILIARES ---
 
