@@ -70,32 +70,34 @@ public:
 LGFX tft;
 ControllerPtr myController = nullptr;
 
+// --- ESTADOS DEL JUEGO ---
+enum GameState {
+    CONNECTING,
+    PRESS_START,
+    PLAYING,
+    GAME_OVER
+};
+GameState currentState = CONNECTING;
+
 // --- AJUSTES DE LA CUADRÍCULA ---
 const int BLOCK_SIZE = 20; 
 const int GRID_W = 240 / BLOCK_SIZE; // 12 columnas
 const int GRID_H = 320 / BLOCK_SIZE; // 16 filas
 
+// --- MATRIZ DEL TABLERO ---
+uint32_t board[GRID_W][GRID_H] = {0}; 
+
 // --- DEFINICIÓN DE LOS 7 TETROMINÓS ---
-// [Pieza][Rotación][Bloque][x o y]
-// Centro de pivote es {0,0}
 const int SHAPES[7][4][4][2] = {
-    // 0: I (Línea)
     { {{-1,0}, {0,0}, {1,0}, {2,0}}, {{0,-1}, {0,0}, {0,1}, {0,2}}, {{-1,0}, {0,0}, {1,0}, {2,0}}, {{0,-1}, {0,0}, {0,1}, {0,2}} },
-    // 1: J (L invertida hacia la izquierda)
     { {{-1,-1}, {-1,0}, {0,0}, {1,0}}, {{1,-1}, {0,-1}, {0,0}, {0,1}}, {{-1,0}, {0,0}, {1,0}, {1,1}}, {{0,-1}, {0,0}, {0,1}, {-1,1}} },
-    // 2: L (L normal)
     { {{1,-1}, {-1,0}, {0,0}, {1,0}}, {{0,-1}, {0,0}, {0,1}, {1,1}}, {{-1,0}, {0,0}, {1,0}, {-1,1}}, {{-1,-1}, {0,-1}, {0,0}, {0,1}} },
-    // 3: O (Cuadrado 2x2) - Sus 4 rotaciones son idénticas
     { {{0,0}, {1,0}, {0,1}, {1,1}}, {{0,0}, {1,0}, {0,1}, {1,1}}, {{0,0}, {1,0}, {0,1}, {1,1}}, {{0,0}, {1,0}, {0,1}, {1,1}} },
-    // 4: S (Forma de S)
     { {{0,-1}, {1,-1}, {-1,0}, {0,0}}, {{0,-1}, {0,0}, {1,0}, {1,1}}, {{0,-1}, {1,-1}, {-1,0}, {0,0}}, {{0,-1}, {0,0}, {1,0}, {1,1}} },
-    // 5: T (T corta)
     { {{0,-1}, {-1,0}, {0,0}, {1,0}}, {{0,-1}, {0,0}, {1,0}, {0,1}}, {{-1,0}, {0,0}, {1,0}, {0,1}}, {{0,-1}, {-1,0}, {0,0}, {0,1}} },
-    // 6: Z (Forma de Z - S invertida)
     { {{-1,-1}, {0,-1}, {0,0}, {1,0}}, {{1,-1}, {0,0}, {1,0}, {0,1}}, {{-1,-1}, {0,-1}, {0,0}, {1,0}}, {{1,-1}, {0,0}, {1,0}, {0,1}} }
 };
 
-// Colores clásicos de Tetris para cada pieza
 const uint32_t SHAPE_COLORS[7] = {
     TFT_CYAN, TFT_BLUE, TFT_ORANGE, TFT_YELLOW, TFT_GREEN, TFT_PURPLE, TFT_RED
 };
@@ -105,7 +107,6 @@ int currentPiece = 0;
 int gridX = 5;
 int gridY = 1;
 int rotState = 0; 
-
 int oldX = gridX;
 int oldY = gridY;
 int oldRot = rotState;
@@ -114,33 +115,10 @@ int oldPiece = currentPiece;
 // --- TEMPORIZADORES ---
 unsigned long lastDropTime = 0;
 unsigned long lastInputTime = 0;
-const int DROP_INTERVAL = 2000; 
+const int DROP_INTERVAL = 1000; 
 const int INPUT_COOLDOWN = 150; 
 
 // --- FUNCIONES AUXILIARES ---
-
-// Función para invocar una nueva pieza aleatoria en la parte superior
-void spawnPiece() {
-    gridX = 5;
-    gridY = 1;
-    rotState = 0;
-    // Selecciona una pieza al azar del 0 al 6 usando el RNG por hardware del ESP32
-    currentPiece = esp_random() % 7; 
-}
-
-// Verifica si un movimiento o rotación golpea las paredes o el fondo
-bool isValidPosition(int testX, int testY, int testRot, int pieceType) {
-    for (int i = 0; i < 4; i++) {
-        int blockX = testX + SHAPES[pieceType][testRot][i][0];
-        int blockY = testY + SHAPES[pieceType][testRot][i][1];
-
-        // Verificar límites izquierdo, derecho y fondo
-        if (blockX < 0 || blockX >= GRID_W || blockY >= GRID_H) {
-            return false;
-        }
-    }
-    return true;
-}
 
 void drawBlock(int gx, int gy, uint32_t color) {
     int px = gx * BLOCK_SIZE;
@@ -160,18 +138,77 @@ void drawPiece(int gx, int gy, int rot, int pieceType, uint32_t color) {
     }
 }
 
+bool isValidPosition(int testX, int testY, int testRot, int pieceType) {
+    for (int i = 0; i < 4; i++) {
+        int blockX = testX + SHAPES[pieceType][testRot][i][0];
+        int blockY = testY + SHAPES[pieceType][testRot][i][1];
+
+        if (blockX < 0 || blockX >= GRID_W || blockY >= GRID_H) return false;
+        if (blockY >= 0 && board[blockX][blockY] != TFT_BLACK) return false;
+    }
+    return true;
+}
+
+void lockPiece() {
+    for (int i = 0; i < 4; i++) {
+        int blockX = gridX + SHAPES[currentPiece][rotState][i][0];
+        int blockY = gridY + SHAPES[currentPiece][rotState][i][1];
+        
+        if (blockX >= 0 && blockX < GRID_W && blockY >= 0 && blockY < GRID_H) {
+            board[blockX][blockY] = SHAPE_COLORS[currentPiece];
+        }
+    }
+}
+
+void spawnPiece() {
+    gridX = 5;
+    gridY = 1;
+    rotState = 0;
+    currentPiece = esp_random() % 7; 
+    
+    // CORRECCIÓN: Actualizamos las variables "old" inmediatamente al hacer spawn.
+    // Esto evita que el loop() intente pintar de negro la pieza que se acaba de bloquear.
+    oldX = gridX;
+    oldY = gridY;
+    oldRot = rotState;
+    oldPiece = currentPiece;
+    
+    if (!isValidPosition(gridX, gridY, rotState, currentPiece)) {
+        currentState = GAME_OVER;
+        tft.setTextDatum(textdatum_t::middle_center);
+        tft.fillScreen(TFT_BLACK);
+        tft.setTextColor(TFT_RED, TFT_BLACK);
+        tft.drawString("GAME OVER", 120, 160);
+    } else {
+        // Dibujamos la pieza nueva inmediatamente al aparecer
+        drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]);
+    }
+}
+
+void resetGame() {
+    for(int x = 0; x < GRID_W; x++) {
+        for(int y = 0; y < GRID_H; y++) {
+            board[x][y] = TFT_BLACK;
+        }
+    }
+    tft.fillScreen(TFT_BLACK);
+    spawnPiece();
+}
+
 // --- CALLBACKS DE BLUEPAD32 ---
 void onConnectedController(ControllerPtr ctl) {
     if (myController == nullptr) {
-        Serial.println("Controlador Conectado!");
         myController = ctl;
     }
 }
 
 void onDisconnectedController(ControllerPtr ctl) {
     if (myController == ctl) {
-        Serial.println("Controlador Desconectado.");
         myController = nullptr;
+        currentState = CONNECTING; 
+        tft.fillScreen(TFT_BLACK);
+        tft.setTextColor(TFT_WHITE, TFT_BLACK);
+        tft.drawString("Conectando...", 120, 160);
     }
 }
 
@@ -179,87 +216,94 @@ void setup() {
     Serial.begin(115200);
     
     tft.init();
-    tft.setRotation(2); // 180 grados
+    tft.setRotation(2); 
     tft.fillScreen(TFT_BLACK);
 
-    Serial.printf("Inicializando Bluetooth...\n");
-    BP32.setup(&onConnectedController, &onDisconnectedController);
-
-    // Aparece la primera pieza aleatoria
-    spawnPiece();
-    oldPiece = currentPiece;
+    tft.setTextSize(2);
+    tft.setTextDatum(textdatum_t::middle_center);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
     
-    drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]);
+    tft.drawString("Conectando...", 120, 160);
+
+    BP32.setup(&onConnectedController, &onDisconnectedController);
 }
 
 void loop() {
     BP32.update();
     unsigned long currentMillis = millis();
 
-    // 1. Gravedad (Lógica de caída)
-    if (currentMillis - lastDropTime > DROP_INTERVAL) {
-        if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
-            gridY++; 
-        } else {
-            // Si golpea el fondo, borra la pieza actual y genera una nueva arriba
-            drawPiece(gridX, gridY, rotState, currentPiece, TFT_BLACK);
-            spawnPiece();
+    if (currentState == CONNECTING) {
+        if (myController && myController->isConnected()) {
+            currentState = PRESS_START;
+            tft.fillScreen(TFT_BLACK);
+            tft.setTextColor(TFT_GREEN, TFT_BLACK);
+            tft.drawString("Conectado!", 120, 140);
+            tft.setTextColor(TFT_WHITE, TFT_BLACK);
+            tft.drawString("Presiona (A)", 120, 180);
         }
-        lastDropTime = currentMillis;
-    }
+    } 
+    
+    else if (currentState == PRESS_START) {
+        if (myController && myController->a()) {
+            currentState = PLAYING;
+            resetGame();
+        }
+    } 
+    
+    else if (currentState == GAME_OVER) {
+        if (myController && myController->a()) {
+            currentState = PLAYING;
+            resetGame();
+        }
+    } 
+    
+    else if (currentState == PLAYING) {
+        // 1. Gravedad
+        if (currentMillis - lastDropTime > DROP_INTERVAL) {
+            if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
+                gridY++; 
+            } else {
+                lockPiece();   
+                spawnPiece();  
+            }
+            lastDropTime = currentMillis;
+        }
 
-    // 2. Entrada del Controlador
-    if (myController && myController->isConnected()) {
-        if (currentMillis - lastInputTime > INPUT_COOLDOWN) {
-            bool inputProcessed = false;
+        // 2. Controles
+        if (myController && myController->isConnected()) {
+            if (currentMillis - lastInputTime > INPUT_COOLDOWN) {
+                bool inputProcessed = false;
 
-            // Mover Izquierda
-            if ((myController->dpad() & DPAD_LEFT) || myController->axisX() < -100) {
-                if (isValidPosition(gridX - 1, gridY, rotState, currentPiece)) {
-                    gridX--;
-                    inputProcessed = true;
+                if ((myController->dpad() & DPAD_LEFT) || myController->axisX() < -100) {
+                    if (isValidPosition(gridX - 1, gridY, rotState, currentPiece)) { gridX--; inputProcessed = true; }
                 }
-            }
-            // Mover Derecha
-            else if ((myController->dpad() & DPAD_RIGHT) || myController->axisX() > 100) {
-                if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) {
-                    gridX++;
-                    inputProcessed = true;
+                else if ((myController->dpad() & DPAD_RIGHT) || myController->axisX() > 100) {
+                    if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) { gridX++; inputProcessed = true; }
                 }
-            }
-            // Rotar a la Derecha (Reloj)
-            else if (myController->b() || myController->r1()) {
-                int nextRot = (rotState + 1) % 4; 
-                if (isValidPosition(gridX, gridY, nextRot, currentPiece)) {
-                    rotState = nextRot;
-                    inputProcessed = true;
+                else if (myController->b() || myController->r1()) {
+                    int nextRot = (rotState + 1) % 4; 
+                    if (isValidPosition(gridX, gridY, nextRot, currentPiece)) { rotState = nextRot; inputProcessed = true; }
                 }
-            }
-            // Rotar a la Izquierda (Contra-reloj)
-            else if (myController->a() || myController->l1()) {
-                int nextRot = (rotState + 3) % 4; 
-                if (isValidPosition(gridX, gridY, nextRot, currentPiece)) {
-                    rotState = nextRot;
-                    inputProcessed = true;
+                else if (myController->a() || myController->l1()) {
+                    int nextRot = (rotState + 3) % 4; 
+                    if (isValidPosition(gridX, gridY, nextRot, currentPiece)) { rotState = nextRot; inputProcessed = true; }
                 }
-            }
 
-            if (inputProcessed) {
-                lastInputTime = currentMillis;
+                if (inputProcessed) lastInputTime = currentMillis;
             }
         }
-    }
 
-    // 3. Lógica de Redibujado
-    if (gridX != oldX || gridY != oldY || rotState != oldRot || currentPiece != oldPiece) {
-        
-        drawPiece(oldX, oldY, oldRot, oldPiece, TFT_BLACK);                   // Borrar la vieja
-        drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); // Dibujar la nueva
-        
-        oldX = gridX;
-        oldY = gridY;
-        oldRot = rotState;
-        oldPiece = currentPiece;
+        // 3. Redibujado en pantalla
+        if (currentState == PLAYING && (gridX != oldX || gridY != oldY || rotState != oldRot || currentPiece != oldPiece)) {
+            
+            drawPiece(oldX, oldY, oldRot, oldPiece, TFT_BLACK);                   
+            drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
+            
+            oldX = gridX;
+            oldY = gridY;
+            oldRot = rotState;
+            oldPiece = currentPiece;
+        }
     }
 
     delay(10); 
