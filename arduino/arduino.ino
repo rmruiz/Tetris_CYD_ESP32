@@ -6,8 +6,12 @@
 #define C_BLACK  0x000000U
 #define C_WHITE  0xFFFFFFU
 #define C_GREY   0x555555U
+#define C_DARK   0x222222U
 #define C_RED    0xFF0000U
 #define C_GREEN  0x00FF00U
+#define C_YELLOW 0xFFFF00U  
+#define C_CYAN   0x00FFFFU  
+#define C_ORANGE 0xFFA500U  
 
 // --- YOUR CYD SCREEN CONFIGURATION ---
 class LGFX : public lgfx::LGFX_Device {
@@ -40,10 +44,8 @@ public:
       cfg.offset_x         = 0;
       cfg.offset_y         = 0;
       cfg.offset_rotation  = 0;
-      
       cfg.invert = false;      
       cfg.rgb_order = false;    
-      
       _panel_instance.config(cfg);
     }
     {
@@ -88,10 +90,16 @@ enum GameState {
 };
 GameState currentState = CONNECTING;
 
+// --- GAME STATS & SETTINGS ---
+uint32_t gameScore = 0;
+uint32_t gameLevel = 0;
+uint32_t gameLines = 0;
+int dropSpeed = 1000; 
+
 // --- GRID SETTINGS ---
-const int BLOCK_SIZE = 20; 
-const int GRID_W = 240 / BLOCK_SIZE; 
-const int GRID_H = 320 / BLOCK_SIZE; 
+const int BLOCK_SIZE = 16; 
+const int GRID_W = 10;     
+const int GRID_H = 20;     
 
 // --- BOARD MATRIX ---
 uint32_t board[GRID_W][GRID_H] = {0}; 
@@ -113,14 +121,15 @@ const uint32_t SHAPE_COLORS[7] = {
     0xFFA500U, // Orange (L)
     0xFFFF00U, // Yellow (O)
     0x00FF00U, // Green (S)
-    0x800080U, // Purple (T)
+    0xFF00FFU, // Morado más brillante / Magenta (T) <-- COLOR CORREGIDO
     0xFF0000U  // Red (Z)
 };
 
 // --- PIECE STATE ---
 int currentPiece = 0;
-int gridX = 5;
-int gridY = 1;
+int nextPiece = 0; 
+int gridX = 4; 
+int gridY = 0;
 int rotState = 0; 
 int oldX = gridX;
 int oldY = gridY;
@@ -130,7 +139,6 @@ int oldPiece = currentPiece;
 // --- TIMERS ---
 unsigned long lastDropTime = 0;
 unsigned long lastInputTime = 0;
-const int DROP_INTERVAL = 1000; 
 const int INPUT_COOLDOWN = 140; 
 
 // --- BUTTON STATE TRACKING ---
@@ -138,22 +146,60 @@ bool prevBtnA = false, prevBtnB = false, prevBtnY = false, prevBtnL1 = false, pr
 bool prevUp = false, prevDown = false, prevLeft = false, prevRight = false;
 
 // --- HELPER FUNCTIONS ---
+
+void drawUI() {
+    tft.fillRect(160, 0, 80, 320, C_DARK);
+    tft.drawLine(160, 0, 160, 320, C_WHITE);
+    
+    tft.setTextSize(1);
+    tft.setTextDatum(textdatum_t::top_center); 
+    
+    // SCORE
+    tft.setTextColor(C_YELLOW, C_DARK);
+    tft.drawString("SCORE", 200, 20);
+    tft.setTextColor(C_WHITE, C_DARK);
+    tft.drawNumber(gameScore, 200, 35);
+    
+    // LEVEL
+    tft.setTextColor(C_GREEN, C_DARK);
+    tft.drawString("LEVEL", 200, 80);
+    tft.setTextColor(C_WHITE, C_DARK);
+    tft.drawNumber(gameLevel, 200, 95);
+    
+    // LINES
+    tft.setTextColor(C_CYAN, C_DARK);
+    tft.drawString("LINES", 200, 140);
+    tft.setTextColor(C_WHITE, C_DARK);
+    tft.drawNumber(gameLines, 200, 155);
+
+    // NEXT PIECE
+    tft.setTextColor(C_ORANGE, C_DARK);
+    tft.drawString("NEXT", 200, 210);
+    
+    int offsetX = 200; 
+    int offsetY = 250; 
+    
+    if (nextPiece == 0 || nextPiece == 3) offsetX = 190;
+
+    for (int i = 0; i < 4; i++) {
+        int px = offsetX + (SHAPES[nextPiece][0][i][0] * 10); 
+        int py = offsetY + (SHAPES[nextPiece][0][i][1] * 10);
+        tft.fillRect(px, py, 10, 10, SHAPE_COLORS[nextPiece]);
+        tft.drawRect(px, py, 10, 10, C_GREY);
+    }
+}
+
 void drawConnectingScreen() {
     tft.fillScreen(C_BLACK);
     tft.setTextSize(2);
     tft.setTextDatum(textdatum_t::middle_center);
-    
     tft.setTextColor(C_WHITE, C_BLACK);
     tft.drawString("Connecting...", 120, 30);
     
     int startY = 80;   
     int spacing = 30;  
     
-    const char* colorNames[7] = {
-        "CYAN", "BLUE", "ORANGE", 
-        "YELLOW", "GREEN", "PURPLE", "RED"
-    };
-
+    const char* colorNames[7] = {"CYAN", "BLUE", "ORANGE", "YELLOW", "GREEN", "PURPLE", "RED"};
     for (int i = 0; i < 7; i++) {
         tft.setTextColor(SHAPE_COLORS[i], C_BLACK);
         tft.drawString(colorNames[i], 120, startY + (i * spacing));
@@ -178,7 +224,6 @@ void drawPiece(int gx, int gy, int rot, int pieceType, uint32_t color) {
     }
 }
 
-// Redraws the entire background matrix
 void drawBoard() {
     for (int x = 0; x < GRID_W; x++) {
         for (int y = 0; y < GRID_H; y++) {
@@ -209,12 +254,10 @@ void lockPiece() {
     }
 }
 
-// Check, flash, and clear full lines
 void checkLines() {
     int linesToClear[4]; 
     int numLines = 0;
 
-    // Pass 1: Find all fully completed rows
     for (int y = 0; y < GRID_H; y++) {
         bool isFull = true;
         for (int x = 0; x < GRID_W; x++) {
@@ -229,53 +272,58 @@ void checkLines() {
         }
     }
 
-    // Pass 2: If we have lines to clear, flash them, delete them, and shift down
     if (numLines > 0) {
-        
-        // Flash the completed lines White
         for (int i = 0; i < numLines; i++) {
             for (int x = 0; x < GRID_W; x++) {
                 drawBlock(x, linesToClear[i], C_WHITE);
             }
         }
-        delay(120); // Dramatic pause!
+        delay(120);
 
-        // Process from bottom to top shifting rows down
         for (int y = GRID_H - 1; y >= 0; y--) {
             bool isFull = true;
             for (int x = 0; x < GRID_W; x++) {
                 if (board[x][y] == C_BLACK) {
-                    isFull = false;
-                    break;
+                    isFull = false; break;
                 }
             }
 
             if (isFull) {
-                // Shift everything above this line down by 1
                 for (int yy = y; yy > 0; yy--) {
                     for (int xx = 0; xx < GRID_W; xx++) {
                         board[xx][yy] = board[xx][yy - 1];
                     }
                 }
-                // Clear the very top row to black
                 for (int xx = 0; xx < GRID_W; xx++) {
                     board[xx][0] = C_BLACK;
                 }
-                // Important: re-check this same Y level because a new row just fell into it
                 y++; 
             }
         }
         
-        // Redraw the cleaned up board
+        gameLines += numLines;
+        gameLevel = gameLines / 10;
+        
+        dropSpeed = max(100, 1000 - ((int)gameLevel * 85));
+
+        int multiplier = gameLevel + 1;
+        if (numLines == 1) gameScore += 40 * multiplier;
+        else if (numLines == 2) gameScore += 100 * multiplier;
+        else if (numLines == 3) gameScore += 300 * multiplier;
+        else if (numLines == 4) gameScore += 1200 * multiplier;
+
         drawBoard();
+        drawUI(); 
     }
 }
 
 void spawnPiece() {
-    gridX = 5;
-    gridY = 1;
+    gridX = 4; 
+    gridY = 0;
     rotState = 0;
-    currentPiece = esp_random() % 7; 
+    
+    currentPiece = nextPiece; 
+    nextPiece = esp_random() % 7; 
     
     oldX = gridX;
     oldY = gridY;
@@ -285,11 +333,11 @@ void spawnPiece() {
     if (!isValidPosition(gridX, gridY, rotState, currentPiece)) {
         currentState = GAME_OVER;
         tft.setTextDatum(textdatum_t::middle_center);
-        tft.fillScreen(C_BLACK);
         tft.setTextColor(C_RED, C_BLACK);
-        tft.drawString("GAME OVER", 120, 160);
+        tft.drawString("GAME OVER", 80, 160); 
     } else {
         drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]);
+        drawUI(); 
     }
 }
 
@@ -299,15 +347,22 @@ void resetGame() {
             board[x][y] = C_BLACK;
         }
     }
+    
+    gameScore = 0;
+    gameLevel = 0;
+    gameLines = 0;
+    dropSpeed = 1000;
+    
+    nextPiece = esp_random() % 7; 
+    
     tft.fillScreen(C_BLACK);
+    drawUI(); 
     spawnPiece();
 }
 
 // --- BLUEPAD32 CALLBACKS ---
 void onConnectedController(ControllerPtr ctl) {
-    if (myController == nullptr) {
-        myController = ctl;
-    }
+    if (myController == nullptr) myController = ctl;
 }
 
 void onDisconnectedController(ControllerPtr ctl) {
@@ -320,12 +375,9 @@ void onDisconnectedController(ControllerPtr ctl) {
 
 void setup() {
     Serial.begin(115200);
-    
     tft.init();
     tft.setRotation(2); 
-    
     drawConnectingScreen();
-
     BP32.setup(&onConnectedController, &onDisconnectedController);
 }
 
@@ -360,18 +412,14 @@ void loop() {
         if (currentState == CONNECTING) {
             currentState = PRESS_START;
             tft.fillScreen(C_BLACK);
+            tft.setTextSize(2);
+            tft.setTextDatum(textdatum_t::middle_center);
             tft.setTextColor(C_GREEN, C_BLACK);
             tft.drawString("Connected!", 120, 140);
             tft.setTextColor(C_WHITE, C_BLACK);
             tft.drawString("Press (A)", 120, 180);
         } 
-        else if (currentState == PRESS_START) {
-            if (pressA) { 
-                currentState = PLAYING;
-                resetGame();
-            }
-        } 
-        else if (currentState == GAME_OVER) {
+        else if (currentState == PRESS_START || currentState == GAME_OVER) {
             if (pressA) { 
                 currentState = PLAYING;
                 resetGame();
@@ -379,13 +427,12 @@ void loop() {
         } 
         else if (currentState == PLAYING) {
             
-            // Gravity Logic
-            if (currentMillis - lastDropTime > DROP_INTERVAL) {
+            if (currentMillis - lastDropTime > dropSpeed) {
                 if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
                     gridY++; 
                 } else {
                     lockPiece();   
-                    checkLines(); // Check for completed lines before spawning
+                    checkLines(); 
                     spawnPiece();  
                 }
                 lastDropTime = currentMillis;
@@ -399,15 +446,23 @@ void loop() {
             else if (pressRight || (currRight && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
                 if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) { gridX++; inputProcessed = true; }
             }
-            // Hard Drop
             else if (pressUp || pressY) {
                 drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK); 
+                
+                int hardDropCells = 0; // <-- CONTADOR PARA EL HARD DROP
                 while (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
                     gridY++; 
+                    hardDropCells++;
                 }
+                
+                if (hardDropCells > 0) {
+                    gameScore += (hardDropCells * 2); // 2 PUNTOS POR CELDA
+                    drawUI(); // Actualizamos la pantalla de puntaje al instante
+                }
+
                 drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
                 lockPiece();
-                checkLines(); // Check for completed lines before spawning
+                checkLines(); 
                 spawnPiece();
                 inputProcessed = true;
                 lastDropTime = currentMillis; 
@@ -415,6 +470,8 @@ void loop() {
             else if (pressDown || (currDown && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
                 if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) { 
                     gridY++; 
+                    gameScore += 1; 
+                    drawUI();       
                     inputProcessed = true; 
                     lastDropTime = currentMillis; 
                 }
@@ -451,6 +508,5 @@ void loop() {
         prevLeft = currLeft;
         prevRight = currRight;
     }
-
     delay(10); 
 }
