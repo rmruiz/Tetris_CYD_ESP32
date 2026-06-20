@@ -28,7 +28,8 @@ public:
       auto cfg = _panel_instance.config();
       cfg.pin_cs           = 15;
       cfg.pin_rst          = -1;
-      cfg.panel_width      = 240;
+      // Dimensions kept original here; rotation handles the flip
+      cfg.panel_width      = 240; 
       cfg.panel_height     = 320;
       cfg.offset_x         = 0;
       cfg.offset_y         = 0;
@@ -67,27 +68,50 @@ public:
   }
 };
 
-// Initialize the LovyanGFX display
 LGFX tft;
-
-// Pointer to store the connected Bluetooth controller
 ControllerPtr myController = nullptr;
 
-// Screen dimensions (Landscape)
-const int SCREEN_WIDTH = 320;
-const int SCREEN_HEIGHT = 240;
+// --- NEW ORIENTATION & PIECE SETTINGS ---
+// Swapped dimensions for Portrait orientation
+const int SCREEN_WIDTH = 240;
+const int SCREEN_HEIGHT = 320;
 
-// Circle properties
-int radius = 15;
-int circleX = SCREEN_WIDTH / 2;
-int circleY = SCREEN_HEIGHT / 2;
-int oldX = circleX;
-int oldY = circleY;
+const int BLOCK_SIZE = 20; 
 int speed = 4; // Movement speed per frame
 
-// LovyanGFX uses standard TFT_ color macros automatically
-uint32_t circleColor = TFT_WHITE;
-uint32_t oldColor = TFT_WHITE;
+// Top-left anchor point for the Tetris piece
+int pieceX = SCREEN_WIDTH / 2 - BLOCK_SIZE;
+int pieceY = SCREEN_HEIGHT / 2 - (BLOCK_SIZE * 3) / 2;
+int oldX = pieceX;
+int oldY = pieceY;
+
+// Let's start with classic Tetris Orange for the L-piece!
+uint32_t pieceColor = TFT_ORANGE;
+uint32_t oldColor = TFT_ORANGE;
+
+// --- Helper Function to draw individual blocks ---
+void drawBlock(int x, int y, uint32_t color) {
+    if (color == TFT_BLACK) {
+        // Erase mode: draw pure black
+        tft.fillRect(x, y, BLOCK_SIZE, BLOCK_SIZE, TFT_BLACK);
+    } else {
+        // Draw colored block with a grey border to look like Tetris
+        tft.fillRect(x, y, BLOCK_SIZE, BLOCK_SIZE, color);
+        tft.drawRect(x, y, BLOCK_SIZE, BLOCK_SIZE, TFT_LIGHTGREY); 
+    }
+}
+
+// --- Helper Function to draw the whole "L" Piece ---
+// Shape layout (Anchor at x, y):
+// [ ]
+// [ ]
+// [ ][ ]
+void drawLPiece(int x, int y, uint32_t color) {
+    drawBlock(x, y, color);                               // Top block
+    drawBlock(x, y + BLOCK_SIZE, color);                  // Middle block
+    drawBlock(x, y + (2 * BLOCK_SIZE), color);            // Bottom left block
+    drawBlock(x + BLOCK_SIZE, y + (2 * BLOCK_SIZE), color); // Bottom right block
+}
 
 // --- Bluepad32 Callbacks ---
 void onConnectedController(ControllerPtr ctl) {
@@ -107,66 +131,64 @@ void onDisconnectedController(ControllerPtr ctl) {
 void setup() {
     Serial.begin(115200);
     
-    // Initialize Display
     tft.init();
-    tft.setRotation(1); // Set to Landscape
+    // Changed rotation to 0 for Portrait mode
+    tft.setRotation(0); 
     tft.fillScreen(TFT_BLACK);
 
-    // Initialize Bluepad32
     Serial.printf("Initializing Bluetooth...\n");
     BP32.setup(&onConnectedController, &onDisconnectedController);
 
-    // Draw the initial circle
-    tft.fillCircle(circleX, circleY, radius, circleColor);
+    // Draw the initial piece
+    drawLPiece(pieceX, pieceY, pieceColor);
 }
 
 void loop() {
-    // Fetch latest data from the Bluetooth gamepad
     BP32.update();
 
     if (myController && myController->isConnected()) {
         
-        // 1. Handle Movement (D-PAD)
-        if (myController->dpad() & DPAD_UP)    circleY -= speed;
-        if (myController->dpad() & DPAD_DOWN)  circleY += speed;
-        if (myController->dpad() & DPAD_LEFT)  circleX -= speed;
-        if (myController->dpad() & DPAD_RIGHT) circleX += speed;
+        // 1. Handle Movement
+        if (myController->dpad() & DPAD_UP)    pieceY -= speed;
+        if (myController->dpad() & DPAD_DOWN)  pieceY += speed;
+        if (myController->dpad() & DPAD_LEFT)  pieceX -= speed;
+        if (myController->dpad() & DPAD_RIGHT) pieceX += speed;
 
-        // 2. Handle Movement (Analog Stick - just in case the Arcade Stick maps to it)
-        if (myController->axisY() < -100) circleY -= speed;
-        if (myController->axisY() > 100)  circleY += speed;
-        if (myController->axisX() < -100) circleX -= speed;
-        if (myController->axisX() > 100)  circleX += speed;
+        if (myController->axisY() < -100) pieceY -= speed;
+        if (myController->axisY() > 100)  pieceY += speed;
+        if (myController->axisX() < -100) pieceX -= speed;
+        if (myController->axisX() > 100)  pieceX += speed;
 
-        // 3. Keep the circle within the screen boundaries
-        circleX = constrain(circleX, radius, SCREEN_WIDTH - radius);
-        circleY = constrain(circleY, radius, SCREEN_HEIGHT - radius);
-
-        // 4. Handle Color Changes (A, B, X, Y buttons)
-        if (myController->a()) circleColor = TFT_RED;
-        if (myController->b()) circleColor = TFT_GREEN;
-        if (myController->x()) circleColor = TFT_BLUE;
-        if (myController->y()) circleColor = TFT_YELLOW;
+        // 2. Keep the piece within the screen boundaries
+        // The 'L' piece is 2 blocks wide and 3 blocks high
+        int max_X = SCREEN_WIDTH - (BLOCK_SIZE * 2);
+        int max_Y = SCREEN_HEIGHT - (BLOCK_SIZE * 3);
         
-        // Shoulder buttons return it to White
-        if (myController->l1() || myController->r1()) circleColor = TFT_WHITE;
+        pieceX = constrain(pieceX, 0, max_X);
+        pieceY = constrain(pieceY, 0, max_Y);
 
-        // 5. Redraw only if the circle has moved or changed color
-        if (circleX != oldX || circleY != oldY || circleColor != oldColor) {
+        // 3. Handle Color Changes
+        if (myController->a()) pieceColor = TFT_RED;
+        if (myController->b()) pieceColor = TFT_GREEN;
+        if (myController->x()) pieceColor = TFT_BLUE;
+        if (myController->y()) pieceColor = TFT_YELLOW;
+        if (myController->l1() || myController->r1()) pieceColor = TFT_ORANGE;
+
+        // 4. Redraw only if moved or color changed
+        if (pieceX != oldX || pieceY != oldY || pieceColor != oldColor) {
             
-            // Erase the old circle
-            tft.fillCircle(oldX, oldY, radius, TFT_BLACK);
+            // Erase the old piece by painting it black
+            drawLPiece(oldX, oldY, TFT_BLACK);
             
-            // Draw the new circle
-            tft.fillCircle(circleX, circleY, radius, circleColor);
+            // Draw the new piece
+            drawLPiece(pieceX, pieceY, pieceColor);
             
             // Update previous states
-            oldX = circleX;
-            oldY = circleY;
-            oldColor = circleColor;
+            oldX = pieceX;
+            oldY = pieceY;
+            oldColor = pieceColor;
         }
     }
 
-    // Small delay for stability
     delay(15); 
 }
