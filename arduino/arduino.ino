@@ -2,6 +2,13 @@
 #include <LovyanGFX.hpp>
 #include <Bluepad32.h>
 
+// --- EXPLICIT 24-BIT COLORS ---
+#define C_BLACK  0x000000U
+#define C_WHITE  0xFFFFFFU
+#define C_GREY   0x555555U
+#define C_RED    0xFF0000U
+#define C_GREEN  0x00FF00U
+
 // --- YOUR CYD SCREEN CONFIGURATION ---
 class LGFX : public lgfx::LGFX_Device {
   lgfx::Panel_ST7789  _panel_instance;
@@ -33,8 +40,11 @@ public:
       cfg.offset_x         = 0;
       cfg.offset_y         = 0;
       cfg.offset_rotation  = 0;
-      cfg.invert = true;       // <-- FIXED INVERT
-      cfg.rgb_order = false;   // <-- FIXED RGB ORDER
+      
+      // Standard ST7789 defaults
+      cfg.invert = false;      
+      cfg.rgb_order = false;    
+      
       _panel_instance.config(cfg);
     }
     {
@@ -98,8 +108,15 @@ const int SHAPES[7][4][4][2] = {
     { {{-1,-1}, {0,-1}, {0,0}, {1,0}}, {{1,-1}, {0,0}, {1,0}, {0,1}}, {{-1,-1}, {0,-1}, {0,0}, {1,0}}, {{1,-1}, {0,0}, {1,0}, {0,1}} }
 };
 
+// Fixed 24-bit hex colors
 const uint32_t SHAPE_COLORS[7] = {
-    TFT_CYAN, TFT_BLUE, TFT_ORANGE, TFT_YELLOW, TFT_GREEN, TFT_PURPLE, TFT_RED
+    0x00FFFFU, // Cyan (I)
+    0x0000FFU, // Blue (J)
+    0xFFA500U, // Orange (L)
+    0xFFFF00U, // Yellow (O)
+    0x00FF00U, // Green (S)
+    0x800080U, // Purple (T)
+    0xFF0000U  // Red (Z)
 };
 
 // --- PIECE STATE ---
@@ -116,18 +133,44 @@ int oldPiece = currentPiece;
 unsigned long lastDropTime = 0;
 unsigned long lastInputTime = 0;
 const int DROP_INTERVAL = 1000; 
-const int INPUT_COOLDOWN = 120; // Slightly faster for smoother soft drops
+const int INPUT_COOLDOWN = 140; 
+
+// --- BUTTON STATE TRACKING ---
+bool prevBtnA = false, prevBtnB = false, prevBtnY = false, prevBtnL1 = false, prevBtnR1 = false;
+bool prevUp = false, prevDown = false, prevLeft = false, prevRight = false;
 
 // --- HELPER FUNCTIONS ---
+void drawConnectingScreen() {
+    tft.fillScreen(C_BLACK);
+    tft.setTextSize(2);
+    tft.setTextDatum(textdatum_t::middle_center);
+    
+    tft.setTextColor(C_WHITE, C_BLACK);
+    tft.drawString("Connecting...", 120, 30);
+    
+    int startY = 80;   
+    int spacing = 30;  
+    
+    const char* colorNames[7] = {
+        "CYAN", "BLUE", "ORANGE", 
+        "YELLOW", "GREEN", "PURPLE", "RED"
+    };
+
+    for (int i = 0; i < 7; i++) {
+        tft.setTextColor(SHAPE_COLORS[i], C_BLACK);
+        tft.drawString(colorNames[i], 120, startY + (i * spacing));
+    }
+}
+
 void drawBlock(int gx, int gy, uint32_t color) {
     int px = gx * BLOCK_SIZE;
     int py = gy * BLOCK_SIZE;
     
-    if (color == TFT_BLACK) {
-        tft.fillRect(px, py, BLOCK_SIZE, BLOCK_SIZE, TFT_BLACK);
+    if (color == C_BLACK) {
+        tft.fillRect(px, py, BLOCK_SIZE, BLOCK_SIZE, C_BLACK);
     } else {
         tft.fillRect(px, py, BLOCK_SIZE, BLOCK_SIZE, color);
-        tft.drawRect(px, py, BLOCK_SIZE, BLOCK_SIZE, TFT_LIGHTGREY); 
+        tft.drawRect(px, py, BLOCK_SIZE, BLOCK_SIZE, C_GREY); 
     }
 }
 
@@ -143,7 +186,7 @@ bool isValidPosition(int testX, int testY, int testRot, int pieceType) {
         int blockY = testY + SHAPES[pieceType][testRot][i][1];
 
         if (blockX < 0 || blockX >= GRID_W || blockY >= GRID_H) return false;
-        if (blockY >= 0 && board[blockX][blockY] != TFT_BLACK) return false;
+        if (blockY >= 0 && board[blockX][blockY] != C_BLACK) return false;
     }
     return true;
 }
@@ -173,8 +216,8 @@ void spawnPiece() {
     if (!isValidPosition(gridX, gridY, rotState, currentPiece)) {
         currentState = GAME_OVER;
         tft.setTextDatum(textdatum_t::middle_center);
-        tft.fillScreen(TFT_BLACK);
-        tft.setTextColor(TFT_RED, TFT_BLACK);
+        tft.fillScreen(C_BLACK);
+        tft.setTextColor(C_RED, C_BLACK);
         tft.drawString("GAME OVER", 120, 160);
     } else {
         drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]);
@@ -184,10 +227,10 @@ void spawnPiece() {
 void resetGame() {
     for(int x = 0; x < GRID_W; x++) {
         for(int y = 0; y < GRID_H; y++) {
-            board[x][y] = TFT_BLACK;
+            board[x][y] = C_BLACK;
         }
     }
-    tft.fillScreen(TFT_BLACK);
+    tft.fillScreen(C_BLACK);
     spawnPiece();
 }
 
@@ -202,9 +245,7 @@ void onDisconnectedController(ControllerPtr ctl) {
     if (myController == ctl) {
         myController = nullptr;
         currentState = CONNECTING; 
-        tft.fillScreen(TFT_BLACK);
-        tft.setTextColor(TFT_WHITE, TFT_BLACK);
-        tft.drawString("Connecting...", 120, 160);
+        drawConnectingScreen(); 
     }
 }
 
@@ -213,13 +254,8 @@ void setup() {
     
     tft.init();
     tft.setRotation(2); 
-    tft.fillScreen(TFT_BLACK);
-
-    tft.setTextSize(2);
-    tft.setTextDatum(textdatum_t::middle_center);
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
     
-    tft.drawString("Connecting...", 120, 160);
+    drawConnectingScreen();
 
     BP32.setup(&onConnectedController, &onDisconnectedController);
 }
@@ -228,102 +264,119 @@ void loop() {
     BP32.update();
     unsigned long currentMillis = millis();
 
-    if (currentState == CONNECTING) {
-        if (myController && myController->isConnected()) {
+    if (myController && myController->isConnected()) {
+        
+        bool currBtnA = myController->a();
+        bool currBtnB = myController->b();
+        bool currBtnY = myController->y();
+        bool currBtnL1 = myController->l1();
+        bool currBtnR1 = myController->r1();
+        
+        bool currUp = (myController->dpad() & DPAD_UP) || (myController->axisY() < -100);
+        bool currDown = (myController->dpad() & DPAD_DOWN) || (myController->axisY() > 100);
+        bool currLeft = (myController->dpad() & DPAD_LEFT) || (myController->axisX() < -100);
+        bool currRight = (myController->dpad() & DPAD_RIGHT) || (myController->axisX() > 100);
+
+        bool pressA = currBtnA && !prevBtnA;
+        bool pressB = currBtnB && !prevBtnB;
+        bool pressY = currBtnY && !prevBtnY;
+        bool pressL1 = currBtnL1 && !prevBtnL1;
+        bool pressR1 = currBtnR1 && !prevBtnR1;
+        
+        bool pressUp = currUp && !prevUp;
+        bool pressDown = currDown && !prevDown;
+        bool pressLeft = currLeft && !prevLeft;
+        bool pressRight = currRight && !prevRight;
+
+        if (currentState == CONNECTING) {
             currentState = PRESS_START;
-            tft.fillScreen(TFT_BLACK);
-            tft.setTextColor(TFT_GREEN, TFT_BLACK);
+            tft.fillScreen(C_BLACK);
+            tft.setTextColor(C_GREEN, C_BLACK);
             tft.drawString("Connected!", 120, 140);
-            tft.setTextColor(TFT_WHITE, TFT_BLACK);
+            tft.setTextColor(C_WHITE, C_BLACK);
             tft.drawString("Press (A)", 120, 180);
-        }
-    } 
-    
-    else if (currentState == PRESS_START) {
-        if (myController && myController->a()) {
-            currentState = PLAYING;
-            resetGame();
-        }
-    } 
-    
-    else if (currentState == GAME_OVER) {
-        if (myController && myController->a()) {
-            currentState = PLAYING;
-            resetGame();
-        }
-    } 
-    
-    else if (currentState == PLAYING) {
-        // 1. Gravity
-        if (currentMillis - lastDropTime > DROP_INTERVAL) {
-            if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
-                gridY++; 
-            } else {
-                lockPiece();   
-                spawnPiece();  
+        } 
+        else if (currentState == PRESS_START) {
+            if (pressA) { 
+                currentState = PLAYING;
+                resetGame();
             }
-            lastDropTime = currentMillis;
-        }
+        } 
+        else if (currentState == GAME_OVER) {
+            if (pressA) { 
+                currentState = PLAYING;
+                resetGame();
+            }
+        } 
+        else if (currentState == PLAYING) {
+            
+            if (currentMillis - lastDropTime > DROP_INTERVAL) {
+                if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
+                    gridY++; 
+                } else {
+                    lockPiece();   
+                    spawnPiece();  
+                }
+                lastDropTime = currentMillis;
+            }
 
-        // 2. Input Controls
-        if (myController && myController->isConnected()) {
-            if (currentMillis - lastInputTime > INPUT_COOLDOWN) {
-                bool inputProcessed = false;
+            bool inputProcessed = false;
 
-                // Move Left
-                if ((myController->dpad() & DPAD_LEFT) || myController->axisX() < -100) {
-                    if (isValidPosition(gridX - 1, gridY, rotState, currentPiece)) { gridX--; inputProcessed = true; }
+            if (pressLeft || (currLeft && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
+                if (isValidPosition(gridX - 1, gridY, rotState, currentPiece)) { gridX--; inputProcessed = true; }
+            }
+            else if (pressRight || (currRight && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
+                if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) { gridX++; inputProcessed = true; }
+            }
+            else if (pressUp || pressY) {
+                drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK); 
+                while (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
+                    gridY++; 
                 }
-                // Move Right
-                else if ((myController->dpad() & DPAD_RIGHT) || myController->axisX() > 100) {
-                    if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) { gridX++; inputProcessed = true; }
+                drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
+                lockPiece();
+                spawnPiece();
+                inputProcessed = true;
+                lastDropTime = currentMillis; 
+            }
+            else if (pressDown || (currDown && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
+                if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) { 
+                    gridY++; 
+                    inputProcessed = true; 
+                    lastDropTime = currentMillis; 
                 }
-                // Hard Drop (UP or Y button)
-                else if ((myController->dpad() & DPAD_UP) || myController->axisY() < -100 || myController->y()) {
-                    drawPiece(oldX, oldY, oldRot, oldPiece, TFT_BLACK); // Instantly erase top
-                    while (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
-                        gridY++; // Calculate floor
-                    }
-                    drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); // Draw on floor
-                    lockPiece();
-                    spawnPiece();
-                    inputProcessed = true;
-                    lastDropTime = currentMillis; // Reset gravity
-                }
-                // Soft Drop (DOWN)
-                else if ((myController->dpad() & DPAD_DOWN) || myController->axisY() > 100) {
-                    if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) { 
-                        gridY++; 
-                        inputProcessed = true; 
-                        lastDropTime = currentMillis; // Reset gravity to prevent double drops
-                    }
-                }
-                // Rotate Right
-                else if (myController->b() || myController->r1()) {
-                    int nextRot = (rotState + 1) % 4; 
-                    if (isValidPosition(gridX, gridY, nextRot, currentPiece)) { rotState = nextRot; inputProcessed = true; }
-                }
-                // Rotate Left
-                else if (myController->a() || myController->l1()) {
-                    int nextRot = (rotState + 3) % 4; 
-                    if (isValidPosition(gridX, gridY, nextRot, currentPiece)) { rotState = nextRot; inputProcessed = true; }
-                }
+            }
+            else if (pressB || pressR1) {
+                int nextRot = (rotState + 1) % 4; 
+                if (isValidPosition(gridX, gridY, nextRot, currentPiece)) { rotState = nextRot; inputProcessed = true; }
+            }
+            else if (pressA || pressL1) {
+                int nextRot = (rotState + 3) % 4; 
+                if (isValidPosition(gridX, gridY, nextRot, currentPiece)) { rotState = nextRot; inputProcessed = true; }
+            }
 
-                if (inputProcessed) lastInputTime = currentMillis;
+            if (inputProcessed) lastInputTime = currentMillis;
+
+            if (gridX != oldX || gridY != oldY || rotState != oldRot || currentPiece != oldPiece) {
+                drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK);                   
+                drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
+                
+                oldX = gridX;
+                oldY = gridY;
+                oldRot = rotState;
+                oldPiece = currentPiece;
             }
         }
 
-        // 3. Screen Redraw
-        if (currentState == PLAYING && (gridX != oldX || gridY != oldY || rotState != oldRot || currentPiece != oldPiece)) {
-            
-            drawPiece(oldX, oldY, oldRot, oldPiece, TFT_BLACK);                   
-            drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
-            
-            oldX = gridX;
-            oldY = gridY;
-            oldRot = rotState;
-            oldPiece = currentPiece;
-        }
+        prevBtnA = currBtnA;
+        prevBtnB = currBtnB;
+        prevBtnY = currBtnY;
+        prevBtnL1 = currBtnL1;
+        prevBtnR1 = currBtnR1;
+        prevUp = currUp;
+        prevDown = currDown;
+        prevLeft = currLeft;
+        prevRight = currRight;
     }
 
     delay(10); 
