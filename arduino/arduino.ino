@@ -1,6 +1,7 @@
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include <Bluepad32.h>
+#include <Preferences.h> 
 
 // --- EXPLICIT 24-BIT COLORS ---
 #define C_BLACK  0x000000U
@@ -80,6 +81,7 @@ public:
 
 LGFX tft;
 ControllerPtr myController = nullptr;
+Preferences preferences; 
 
 // --- GAME STATES ---
 enum GameState {
@@ -92,6 +94,7 @@ GameState currentState = CONNECTING;
 
 // --- GAME STATS & SETTINGS ---
 uint32_t gameScore = 0;
+uint32_t highScore = 0; 
 uint32_t gameLevel = 0;
 uint32_t gameLines = 0;
 int dropSpeed = 1000; 
@@ -121,7 +124,7 @@ const uint32_t SHAPE_COLORS[7] = {
     0xFFA500U, // Orange (L)
     0xFFFF00U, // Yellow (O)
     0x00FF00U, // Green (S)
-    0xFF00FFU, // Morado más brillante / Magenta (T) <-- COLOR CORREGIDO
+    0xFF00FFU, // Magenta (T) 
     0xFF0000U  // Red (Z)
 };
 
@@ -136,7 +139,8 @@ int oldY = gridY;
 int oldRot = rotState;
 int oldPiece = currentPiece;
 
-// --- TIMERS ---
+// --- RENDER FLAGS & TIMERS ---
+bool forceFullRedraw = false;
 unsigned long lastDropTime = 0;
 unsigned long lastInputTime = 0;
 const int INPUT_COOLDOWN = 140; 
@@ -156,21 +160,27 @@ void drawUI() {
     
     // SCORE
     tft.setTextColor(C_YELLOW, C_DARK);
-    tft.drawString("SCORE", 200, 20);
+    tft.drawString("SCORE", 200, 10);
     tft.setTextColor(C_WHITE, C_DARK);
-    tft.drawNumber(gameScore, 200, 35);
+    tft.drawNumber(gameScore, 200, 25);
+
+    // HI-SCORE
+    tft.setTextColor(C_RED, C_DARK);
+    tft.drawString("HI-SCORE", 200, 50);
+    tft.setTextColor(C_WHITE, C_DARK);
+    tft.drawNumber(highScore, 200, 65);
     
     // LEVEL
     tft.setTextColor(C_GREEN, C_DARK);
-    tft.drawString("LEVEL", 200, 80);
+    tft.drawString("LEVEL", 200, 100);
     tft.setTextColor(C_WHITE, C_DARK);
-    tft.drawNumber(gameLevel, 200, 95);
+    tft.drawNumber(gameLevel, 200, 115);
     
     // LINES
     tft.setTextColor(C_CYAN, C_DARK);
-    tft.drawString("LINES", 200, 140);
+    tft.drawString("LINES", 200, 150);
     tft.setTextColor(C_WHITE, C_DARK);
-    tft.drawNumber(gameLines, 200, 155);
+    tft.drawNumber(gameLines, 200, 165);
 
     // NEXT PIECE
     tft.setTextColor(C_ORANGE, C_DARK);
@@ -224,14 +234,6 @@ void drawPiece(int gx, int gy, int rot, int pieceType, uint32_t color) {
     }
 }
 
-void drawBoard() {
-    for (int x = 0; x < GRID_W; x++) {
-        for (int y = 0; y < GRID_H; y++) {
-            drawBlock(x, y, board[x][y]);
-        }
-    }
-}
-
 bool isValidPosition(int testX, int testY, int testRot, int pieceType) {
     for (int i = 0; i < 4; i++) {
         int blockX = testX + SHAPES[pieceType][testRot][i][0];
@@ -243,6 +245,37 @@ bool isValidPosition(int testX, int testY, int testRot, int pieceType) {
     return true;
 }
 
+// --- GHOST PIECE HELPERS ---
+int getGhostY(int gx, int gy, int rot, int pieceType) {
+    int ghostY = gy;
+    while (isValidPosition(gx, ghostY + 1, rot, pieceType)) {
+        ghostY++;
+    }
+    return ghostY;
+}
+
+void drawGhostOutline(int gx, int gy, int rot, int pieceType, uint32_t color) {
+    for (int i = 0; i < 4; i++) {
+        int px = (gx + SHAPES[pieceType][rot][i][0]) * BLOCK_SIZE;
+        int py = (gy + SHAPES[pieceType][rot][i][1]) * BLOCK_SIZE;
+        
+        if (py >= 0) {
+            tft.drawRect(px, py, BLOCK_SIZE, BLOCK_SIZE, color);
+        }
+    }
+}
+
+void drawBoard() {
+    for (int x = 0; x < GRID_W; x++) {
+        for (int y = 0; y < GRID_H; y++) {
+            // OPTIMIZACIÓN GIGANTE: Solo dibuja si NO es negro.
+            if (board[x][y] != C_BLACK) {
+                drawBlock(x, y, board[x][y]);
+            }
+        }
+    }
+}
+
 void lockPiece() {
     for (int i = 0; i < 4; i++) {
         int blockX = gridX + SHAPES[currentPiece][rotState][i][0];
@@ -251,6 +284,12 @@ void lockPiece() {
         if (blockX >= 0 && blockX < GRID_W && blockY >= 0 && blockY < GRID_H) {
             board[blockX][blockY] = SHAPE_COLORS[currentPiece];
         }
+    }
+}
+
+void checkScoreUpdate() {
+    if (gameScore > highScore) {
+        highScore = gameScore;
     }
 }
 
@@ -312,9 +351,17 @@ void checkLines() {
         else if (numLines == 3) gameScore += 300 * multiplier;
         else if (numLines == 4) gameScore += 1200 * multiplier;
 
-        drawBoard();
+        checkScoreUpdate();
         drawUI(); 
     }
+}
+
+void setGameOver() {
+    currentState = GAME_OVER;
+    preferences.putUInt("highscore", highScore);
+    tft.setTextDatum(textdatum_t::middle_center);
+    tft.setTextColor(C_RED, C_BLACK);
+    tft.drawString("GAME OVER", 80, 160); 
 }
 
 void spawnPiece() {
@@ -325,18 +372,9 @@ void spawnPiece() {
     currentPiece = nextPiece; 
     nextPiece = esp_random() % 7; 
     
-    oldX = gridX;
-    oldY = gridY;
-    oldRot = rotState;
-    oldPiece = currentPiece;
-    
     if (!isValidPosition(gridX, gridY, rotState, currentPiece)) {
-        currentState = GAME_OVER;
-        tft.setTextDatum(textdatum_t::middle_center);
-        tft.setTextColor(C_RED, C_BLACK);
-        tft.drawString("GAME OVER", 80, 160); 
+        setGameOver();
     } else {
-        drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]);
         drawUI(); 
     }
 }
@@ -358,6 +396,7 @@ void resetGame() {
     tft.fillScreen(C_BLACK);
     drawUI(); 
     spawnPiece();
+    forceFullRedraw = true;
 }
 
 // --- BLUEPAD32 CALLBACKS ---
@@ -375,6 +414,10 @@ void onDisconnectedController(ControllerPtr ctl) {
 
 void setup() {
     Serial.begin(115200);
+    
+    preferences.begin("tetris", false); 
+    highScore = preferences.getUInt("highscore", 0); 
+
     tft.init();
     tft.setRotation(2); 
     drawConnectingScreen();
@@ -427,6 +470,7 @@ void loop() {
         } 
         else if (currentState == PLAYING) {
             
+            // Gravedad
             if (currentMillis - lastDropTime > dropSpeed) {
                 if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
                     gridY++; 
@@ -434,6 +478,7 @@ void loop() {
                     lockPiece();   
                     checkLines(); 
                     spawnPiece();  
+                    forceFullRedraw = true;
                 }
                 lastDropTime = currentMillis;
             }
@@ -446,31 +491,32 @@ void loop() {
             else if (pressRight || (currRight && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
                 if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) { gridX++; inputProcessed = true; }
             }
+            // Hard Drop Instantáneo
             else if (pressUp || pressY) {
-                drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK); 
-                
-                int hardDropCells = 0; // <-- CONTADOR PARA EL HARD DROP
+                int hardDropCells = 0; 
                 while (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
                     gridY++; 
                     hardDropCells++;
                 }
                 
                 if (hardDropCells > 0) {
-                    gameScore += (hardDropCells * 2); // 2 PUNTOS POR CELDA
-                    drawUI(); // Actualizamos la pantalla de puntaje al instante
+                    gameScore += (hardDropCells * 2); 
+                    checkScoreUpdate();
+                    drawUI(); 
                 }
 
-                drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
                 lockPiece();
                 checkLines(); 
                 spawnPiece();
                 inputProcessed = true;
                 lastDropTime = currentMillis; 
+                forceFullRedraw = true;
             }
             else if (pressDown || (currDown && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
                 if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) { 
                     gridY++; 
                     gameScore += 1; 
+                    checkScoreUpdate();
                     drawUI();       
                     inputProcessed = true; 
                     lastDropTime = currentMillis; 
@@ -487,14 +533,36 @@ void loop() {
 
             if (inputProcessed) lastInputTime = currentMillis;
 
-            if (gridX != oldX || gridY != oldY || rotState != oldRot || currentPiece != oldPiece) {
-                drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK);                   
+            // --- LÓGICA MAESTRA DE REDIBUJADO ---
+            if (forceFullRedraw || gridX != oldX || gridY != oldY || rotState != oldRot || currentPiece != oldPiece) {
+                
+                if (forceFullRedraw) {
+                    // Borra toda el área de juego y redibuja la matriz estática
+                    tft.fillRect(0, 0, 160, 320, C_BLACK);
+                    drawBoard();
+                } else {
+                    // Solo borra la silueta fantasma vieja y la pieza vieja (Cero Parpadeo)
+                    int oldGhostY = getGhostY(oldX, oldY, oldRot, oldPiece);
+                    if (oldGhostY > oldY) {
+                        drawGhostOutline(oldX, oldGhostY, oldRot, oldPiece, C_BLACK);
+                    }
+                    drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK);
+                }
+
+                // Dibuja el nuevo fantasma
+                int newGhostY = getGhostY(gridX, gridY, rotState, currentPiece);
+                if (newGhostY > gridY) {
+                    drawGhostOutline(gridX, newGhostY, rotState, currentPiece, C_WHITE);
+                }
+                
+                // Dibuja la pieza activa
                 drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
                 
                 oldX = gridX;
                 oldY = gridY;
                 oldRot = rotState;
                 oldPiece = currentPiece;
+                forceFullRedraw = false;
             }
         }
 
