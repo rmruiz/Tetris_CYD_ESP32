@@ -3,6 +3,58 @@
 #include <Bluepad32.h>
 #include <Preferences.h> 
 
+// --- AUDIO CONFIGURATION ---
+const int SPEAKER_PIN = 26; 
+
+// Frequencies for your exact MIDI notes
+#define NOTE_B3  247
+#define NOTE_C4  262
+#define NOTE_D4  294
+#define NOTE_G4S 415
+#define NOTE_A4  440
+#define NOTE_B4  494
+#define NOTE_C5  523
+#define NOTE_D5  587
+#define NOTE_E5  659
+#define NOTE_F5  698
+#define NOTE_G5  784
+#define NOTE_G5S 831
+#define NOTE_A5  880
+
+// Custom Struct to hold your precise MIDI data
+struct MidiNote {
+  int freq;
+  unsigned long startTime; // in ms
+  unsigned long duration;  // in ms
+};
+
+// Your extracted monophonic melody line
+const MidiNote midiTrack[] = {
+  {NOTE_E5, 5, 509},     {NOTE_B4, 515, 231},   {NOTE_C5, 761, 234},   {NOTE_D5, 1010, 503},
+  {NOTE_C5, 1513, 238},  {NOTE_B4, 1767, 241},  {NOTE_A4, 2027, 518},  {NOTE_A4, 2545, 231},
+  {NOTE_C5, 2791, 234},  {NOTE_E5, 3040, 495},  {NOTE_D5, 3536, 231},  {NOTE_C5, 3783, 232},
+  {NOTE_B4, 4032, 512},  {NOTE_B4, 4545, 231},  {NOTE_C5, 4791, 234},  {NOTE_D5, 5040, 495},
+  {NOTE_E5, 5536, 494},  {NOTE_C5, 6032, 512},  {NOTE_A4, 6545, 495},  {NOTE_A4, 7040, 495},
+  // Bass walkdown
+  {NOTE_B3, 7536, 216},  {NOTE_C4, 7783, 217},  {NOTE_D4, 8297, 263},
+  // Melody resumes
+  {NOTE_D5, 8545, 495},  {NOTE_F5, 9040, 234},  {NOTE_A5, 9289, 478},  {NOTE_G5, 10032, 250},
+  {NOTE_F5, 10297, 233}, {NOTE_E5, 10545, 991}, {NOTE_C5, 11536, 231}, {NOTE_E5, 11783, 762},
+  {NOTE_D5, 12545, 235}, {NOTE_C5, 12791, 234}, {NOTE_B4, 13040, 740}, {NOTE_C5, 13783, 232},
+  {NOTE_D5, 14032, 498}, {NOTE_E5, 14545, 495}, {NOTE_C5, 15040, 495}, {NOTE_A4, 15536, 494},
+  {NOTE_A4, 16032, 512}, 
+  // Slow section
+  {NOTE_E5, 18032, 1008},{NOTE_C5, 19040, 989}, {NOTE_D5, 20032, 1008},{NOTE_B4, 21040, 989},
+  {NOTE_C5, 22032, 1008},{NOTE_A4, 23040, 989}, {NOTE_G4S, 24032, 1008},{NOTE_B4, 25040, 989},
+  {NOTE_E5, 26032, 1008},{NOTE_C5, 27040, 989}, {NOTE_D5, 28032, 1008},{NOTE_B4, 29040, 989},
+  {NOTE_C5, 30032, 512}, {NOTE_E5, 30545, 495}, {NOTE_A5, 31040, 989}, {NOTE_G5S, 32032, 1998}
+};
+
+const int totalMidiNotes = sizeof(midiTrack) / sizeof(midiTrack[0]);
+const unsigned long TRACK_DURATION_MS = 34500; // Time before the track loops
+unsigned long trackStartTime = 0;
+int currentMidiNote = 0;
+
 // --- EXPLICIT 24-BIT COLORS ---
 #define C_BLACK  0x000000U
 #define C_WHITE  0xFFFFFFU
@@ -140,7 +192,7 @@ int oldRot = rotState;
 int oldPiece = currentPiece;
 
 // --- RENDER FLAGS & TIMERS ---
-bool forceFullRedraw = false;
+bool forceFullRedraw = false; 
 unsigned long lastDropTime = 0;
 unsigned long lastInputTime = 0;
 const int INPUT_COOLDOWN = 140; 
@@ -149,40 +201,58 @@ const int INPUT_COOLDOWN = 140;
 bool prevBtnA = false, prevBtnB = false, prevBtnY = false, prevBtnL1 = false, prevBtnR1 = false;
 bool prevUp = false, prevDown = false, prevLeft = false, prevRight = false;
 
+// --- EXACT MIDI AUDIO ENGINE ---
+void playBackgroundMusic() {
+    if (currentState != PLAYING) {
+        noTone(SPEAKER_PIN);
+        return;
+    }
+
+    unsigned long currentMillis = millis();
+    unsigned long trackElapsed = currentMillis - trackStartTime;
+
+    // Loop track when it ends
+    if (trackElapsed > TRACK_DURATION_MS) {
+        trackStartTime = currentMillis;
+        trackElapsed = 0;
+        currentMidiNote = 0;
+    }
+
+    // Play the note exactly when your dataset dictates
+    if (currentMidiNote < totalMidiNotes && trackElapsed >= midiTrack[currentMidiNote].startTime) {
+        tone(SPEAKER_PIN, midiTrack[currentMidiNote].freq, midiTrack[currentMidiNote].duration);
+        currentMidiNote++;
+    }
+}
+
 // --- HELPER FUNCTIONS ---
 
 void drawUI() {
     tft.fillRect(160, 0, 80, 320, C_DARK);
     tft.drawLine(160, 0, 160, 320, C_WHITE);
-    
     tft.setTextSize(1);
     tft.setTextDatum(textdatum_t::top_center); 
     
-    // SCORE
     tft.setTextColor(C_YELLOW, C_DARK);
     tft.drawString("SCORE", 200, 10);
     tft.setTextColor(C_WHITE, C_DARK);
     tft.drawNumber(gameScore, 200, 25);
 
-    // HI-SCORE
     tft.setTextColor(C_RED, C_DARK);
     tft.drawString("HI-SCORE", 200, 50);
     tft.setTextColor(C_WHITE, C_DARK);
     tft.drawNumber(highScore, 200, 65);
     
-    // LEVEL
     tft.setTextColor(C_GREEN, C_DARK);
     tft.drawString("LEVEL", 200, 100);
     tft.setTextColor(C_WHITE, C_DARK);
     tft.drawNumber(gameLevel, 200, 115);
     
-    // LINES
     tft.setTextColor(C_CYAN, C_DARK);
     tft.drawString("LINES", 200, 150);
     tft.setTextColor(C_WHITE, C_DARK);
     tft.drawNumber(gameLines, 200, 165);
 
-    // NEXT PIECE
     tft.setTextColor(C_ORANGE, C_DARK);
     tft.drawString("NEXT", 200, 210);
     
@@ -208,7 +278,6 @@ void drawConnectingScreen() {
     
     int startY = 80;   
     int spacing = 30;  
-    
     const char* colorNames[7] = {"CYAN", "BLUE", "ORANGE", "YELLOW", "GREEN", "PURPLE", "RED"};
     for (int i = 0; i < 7; i++) {
         tft.setTextColor(SHAPE_COLORS[i], C_BLACK);
@@ -219,7 +288,6 @@ void drawConnectingScreen() {
 void drawBlock(int gx, int gy, uint32_t color) {
     int px = gx * BLOCK_SIZE;
     int py = gy * BLOCK_SIZE;
-    
     if (color == C_BLACK) {
         tft.fillRect(px, py, BLOCK_SIZE, BLOCK_SIZE, C_BLACK);
     } else {
@@ -238,14 +306,12 @@ bool isValidPosition(int testX, int testY, int testRot, int pieceType) {
     for (int i = 0; i < 4; i++) {
         int blockX = testX + SHAPES[pieceType][testRot][i][0];
         int blockY = testY + SHAPES[pieceType][testRot][i][1];
-
         if (blockX < 0 || blockX >= GRID_W || blockY >= GRID_H) return false;
         if (blockY >= 0 && board[blockX][blockY] != C_BLACK) return false;
     }
     return true;
 }
 
-// --- GHOST PIECE HELPERS ---
 int getGhostY(int gx, int gy, int rot, int pieceType) {
     int ghostY = gy;
     while (isValidPosition(gx, ghostY + 1, rot, pieceType)) {
@@ -258,7 +324,6 @@ void drawGhostOutline(int gx, int gy, int rot, int pieceType, uint32_t color) {
     for (int i = 0; i < 4; i++) {
         int px = (gx + SHAPES[pieceType][rot][i][0]) * BLOCK_SIZE;
         int py = (gy + SHAPES[pieceType][rot][i][1]) * BLOCK_SIZE;
-        
         if (py >= 0) {
             tft.drawRect(px, py, BLOCK_SIZE, BLOCK_SIZE, color);
         }
@@ -268,7 +333,6 @@ void drawGhostOutline(int gx, int gy, int rot, int pieceType, uint32_t color) {
 void drawBoard() {
     for (int x = 0; x < GRID_W; x++) {
         for (int y = 0; y < GRID_H; y++) {
-            // OPTIMIZACIÓN GIGANTE: Solo dibuja si NO es negro.
             if (board[x][y] != C_BLACK) {
                 drawBlock(x, y, board[x][y]);
             }
@@ -280,7 +344,6 @@ void lockPiece() {
     for (int i = 0; i < 4; i++) {
         int blockX = gridX + SHAPES[currentPiece][rotState][i][0];
         int blockY = gridY + SHAPES[currentPiece][rotState][i][1];
-        
         if (blockX >= 0 && blockX < GRID_W && blockY >= 0 && blockY < GRID_H) {
             board[blockX][blockY] = SHAPE_COLORS[currentPiece];
         }
@@ -301,8 +364,7 @@ void checkLines() {
         bool isFull = true;
         for (int x = 0; x < GRID_W; x++) {
             if (board[x][y] == C_BLACK) {
-                isFull = false;
-                break;
+                isFull = false; break;
             }
         }
         if (isFull) {
@@ -313,9 +375,7 @@ void checkLines() {
 
     if (numLines > 0) {
         for (int i = 0; i < numLines; i++) {
-            for (int x = 0; x < GRID_W; x++) {
-                drawBlock(x, linesToClear[i], C_WHITE);
-            }
+            for (int x = 0; x < GRID_W; x++) drawBlock(x, linesToClear[i], C_WHITE);
         }
         delay(120);
 
@@ -329,20 +389,15 @@ void checkLines() {
 
             if (isFull) {
                 for (int yy = y; yy > 0; yy--) {
-                    for (int xx = 0; xx < GRID_W; xx++) {
-                        board[xx][yy] = board[xx][yy - 1];
-                    }
+                    for (int xx = 0; xx < GRID_W; xx++) board[xx][yy] = board[xx][yy - 1];
                 }
-                for (int xx = 0; xx < GRID_W; xx++) {
-                    board[xx][0] = C_BLACK;
-                }
+                for (int xx = 0; xx < GRID_W; xx++) board[xx][0] = C_BLACK;
                 y++; 
             }
         }
         
         gameLines += numLines;
         gameLevel = gameLines / 10;
-        
         dropSpeed = max(100, 1000 - ((int)gameLevel * 85));
 
         int multiplier = gameLevel + 1;
@@ -359,6 +414,7 @@ void checkLines() {
 void setGameOver() {
     currentState = GAME_OVER;
     preferences.putUInt("highscore", highScore);
+    noTone(SPEAKER_PIN); 
     tft.setTextDatum(textdatum_t::middle_center);
     tft.setTextColor(C_RED, C_BLACK);
     tft.drawString("GAME OVER", 80, 160); 
@@ -368,7 +424,6 @@ void spawnPiece() {
     gridX = 4; 
     gridY = 0;
     rotState = 0;
-    
     currentPiece = nextPiece; 
     nextPiece = esp_random() % 7; 
     
@@ -381,22 +436,23 @@ void spawnPiece() {
 
 void resetGame() {
     for(int x = 0; x < GRID_W; x++) {
-        for(int y = 0; y < GRID_H; y++) {
-            board[x][y] = C_BLACK;
-        }
+        for(int y = 0; y < GRID_H; y++) board[x][y] = C_BLACK;
     }
-    
     gameScore = 0;
     gameLevel = 0;
     gameLines = 0;
     dropSpeed = 1000;
+    
+    // Reseteo del Audio MIDI
+    trackStartTime = millis();
+    currentMidiNote = 0; 
     
     nextPiece = esp_random() % 7; 
     
     tft.fillScreen(C_BLACK);
     drawUI(); 
     spawnPiece();
-    forceFullRedraw = true;
+    forceFullRedraw = true; 
 }
 
 // --- BLUEPAD32 CALLBACKS ---
@@ -408,12 +464,15 @@ void onDisconnectedController(ControllerPtr ctl) {
     if (myController == ctl) {
         myController = nullptr;
         currentState = CONNECTING; 
+        noTone(SPEAKER_PIN);
         drawConnectingScreen(); 
     }
 }
 
 void setup() {
     Serial.begin(115200);
+    
+    pinMode(SPEAKER_PIN, OUTPUT);
     
     preferences.begin("tetris", false); 
     highScore = preferences.getUInt("highscore", 0); 
@@ -427,6 +486,9 @@ void setup() {
 void loop() {
     BP32.update();
     unsigned long currentMillis = millis();
+    
+    // Ejecuta el motor de audio en cada vuelta del loop
+    playBackgroundMusic();
 
     if (myController && myController->isConnected()) {
         
@@ -470,7 +532,6 @@ void loop() {
         } 
         else if (currentState == PLAYING) {
             
-            // Gravedad
             if (currentMillis - lastDropTime > dropSpeed) {
                 if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
                     gridY++; 
@@ -478,7 +539,7 @@ void loop() {
                     lockPiece();   
                     checkLines(); 
                     spawnPiece();  
-                    forceFullRedraw = true;
+                    forceFullRedraw = true; 
                 }
                 lastDropTime = currentMillis;
             }
@@ -491,7 +552,6 @@ void loop() {
             else if (pressRight || (currRight && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
                 if (isValidPosition(gridX + 1, gridY, rotState, currentPiece)) { gridX++; inputProcessed = true; }
             }
-            // Hard Drop Instantáneo
             else if (pressUp || pressY) {
                 int hardDropCells = 0; 
                 while (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) {
@@ -510,7 +570,7 @@ void loop() {
                 spawnPiece();
                 inputProcessed = true;
                 lastDropTime = currentMillis; 
-                forceFullRedraw = true;
+                forceFullRedraw = true; 
             }
             else if (pressDown || (currDown && (currentMillis - lastInputTime > INPUT_COOLDOWN))) {
                 if (isValidPosition(gridX, gridY + 1, rotState, currentPiece)) { 
@@ -533,15 +593,12 @@ void loop() {
 
             if (inputProcessed) lastInputTime = currentMillis;
 
-            // --- LÓGICA MAESTRA DE REDIBUJADO ---
             if (forceFullRedraw || gridX != oldX || gridY != oldY || rotState != oldRot || currentPiece != oldPiece) {
                 
                 if (forceFullRedraw) {
-                    // Borra toda el área de juego y redibuja la matriz estática
                     tft.fillRect(0, 0, 160, 320, C_BLACK);
                     drawBoard();
                 } else {
-                    // Solo borra la silueta fantasma vieja y la pieza vieja (Cero Parpadeo)
                     int oldGhostY = getGhostY(oldX, oldY, oldRot, oldPiece);
                     if (oldGhostY > oldY) {
                         drawGhostOutline(oldX, oldGhostY, oldRot, oldPiece, C_BLACK);
@@ -549,20 +606,18 @@ void loop() {
                     drawPiece(oldX, oldY, oldRot, oldPiece, C_BLACK);
                 }
 
-                // Dibuja el nuevo fantasma
                 int newGhostY = getGhostY(gridX, gridY, rotState, currentPiece);
                 if (newGhostY > gridY) {
                     drawGhostOutline(gridX, newGhostY, rotState, currentPiece, C_WHITE);
                 }
                 
-                // Dibuja la pieza activa
                 drawPiece(gridX, gridY, rotState, currentPiece, SHAPE_COLORS[currentPiece]); 
                 
                 oldX = gridX;
                 oldY = gridY;
                 oldRot = rotState;
                 oldPiece = currentPiece;
-                forceFullRedraw = false;
+                forceFullRedraw = false; 
             }
         }
 
